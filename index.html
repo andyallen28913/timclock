@@ -1,0 +1,226 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Staff Time Clock</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+:root{--bg:#f6f5f1;--card:#fff;--text:#1d1d1b;--muted:#6b6a64;--line:#e3e1d9;--accent:#1f6f5c;--on:#fff;--out:#b3402a;--warn:#fff3cd}
+@media (prefers-color-scheme:dark){:root{--bg:#171716;--card:#232321;--text:#efeee9;--muted:#a09f97;--line:#363633;--accent:#3fae92;--on:#0e1a16;--out:#e07a63;--warn:#4a3f12;color-scheme:dark}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:16px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+main{max-width:720px;margin:0 auto;padding:16px}
+nav{display:flex;gap:6px;margin-bottom:14px}nav button{flex:1}
+.card{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px;margin-bottom:14px}
+h1,h2{margin:0 0 8px}h1{font-size:1.4rem}h2{font-size:1.1rem}.muted{color:var(--muted);font-size:.9rem}
+button,input,select{font:inherit;padding:9px 12px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--text);max-width:100%}
+button{cursor:pointer;background:var(--card)}button.on,button.p{background:var(--accent);color:var(--on);border-color:var(--accent)}
+button.d{color:var(--out)}
+.big{width:100%;padding:36px 12px;font-size:1.8rem;font-weight:700;border:0;border-radius:14px;background:var(--accent);color:var(--on);margin:12px 0}
+.big.out{background:var(--out);color:#fff}.big:disabled{opacity:.6}
+.name{display:block;width:100%;text-align:left;margin:6px 0;padding:14px}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:8px 0}
+.pill{display:inline-block;padding:2px 10px;border-radius:99px;font-size:.85rem;border:1px solid var(--line)}.pill.on{background:var(--accent);color:var(--on)}
+.toast{position:sticky;top:0;background:var(--warn);padding:10px 14px;border-radius:10px;margin-bottom:12px;z-index:5}
+.scroll{overflow-x:auto}table{width:100%;border-collapse:collapse}th,td{text-align:left;padding:8px 6px;border-bottom:1px solid var(--line);white-space:nowrap}.r{text-align:right}
+</style>
+</head>
+<body>
+<main id="app"></main>
+<script type="module">
+import {initializeApp} from 'https://www.gstatic.com/firebasejs/12.17.1/firebase-app.js';
+import {getAuth,onAuthStateChanged,signInAnonymously,signInWithEmailAndPassword,signOut} from 'https://www.gstatic.com/firebasejs/12.17.1/firebase-auth.js';
+import {getFirestore,collection,doc,getDoc,getDocs,setDoc,deleteDoc,query,where,writeBatch} from 'https://www.gstatic.com/firebasejs/12.17.1/firebase-firestore.js';
+
+/* ====== PASTE YOUR FIREBASE WEB APP CONFIG HERE (see setup steps) ====== */
+const FIREBASE_CONFIG={apiKey:"AIzaSyC_xaC0KWu3YFKZgF_1VdIg82q-yey-IMM",authDomain:"time-clock-9c102.firebaseapp.com",projectId:"time-clock-9c102",appId:"1:542906313835:web:a17c52e3ee3ee3a1be152e"};
+/* ======================================================================= */
+
+const fb=initializeApp(FIREBASE_CONFIG),auth=getAuth(fb),db=getFirestore(fb);
+const $app=document.getElementById('app'),DAY=864e5,KEEP=60*DAY;
+function h(t,a,...c){const e=document.createElement(t);for(const k in a||{}){const v=a[k];if(k==='class')e.className=v;else if(k.startsWith('on'))e.addEventListener(k.slice(2),v);else if(v!==false&&v!=null)e.setAttribute(k,v===true?'':v)}for(const x of c.flat())if(x!=null&&x!==false)e.append(x.nodeType?x:document.createTextNode(x));return e}
+const ls={get:k=>{try{return localStorage.getItem(k)}catch(e){return null}},set:(k,v)=>{try{v==null?localStorage.removeItem(k):localStorage.setItem(k,v)}catch(e){}}};
+
+let user=null,isAdmin=false,staff=[],rates={},cfg={type:'biweekly',anchor:'2024-01-01'},site=null,exps=[],punches=[],recent=[];
+let me=ls.get('tc_me'),tab='hours',ref=new Date(),toast='',delId=null,busy=false,tap=false,admin=false,loading=true,err='';
+const fmtT=ts=>new Date(ts).toLocaleString([], {weekday:'short',month:'short',day:'numeric',hour:'numeric',minute:'2-digit'});
+const fmtD=ts=>new Date(ts).toLocaleDateString([], {month:'short',day:'numeric',year:'numeric'});
+const fmtH=x=>{const m=Math.round(x*60);return Math.floor(m/60)+'h '+String(m%60).padStart(2,'0')+'m'};
+const money=n=>n.toLocaleString([], {style:'currency',currency:'USD'});
+const iso=ts=>new Date(ts).toLocaleDateString('en-CA');
+
+function period(r){
+  const t=cfg.type;let s,e;
+  if(t==='weekly'||t==='biweekly'){const len=t==='weekly'?7:14,[y,m,d]=(cfg.anchor||'2024-01-01').split('-').map(Number);
+    const n=Math.floor((Math.floor(Date.UTC(r.getFullYear(),r.getMonth(),r.getDate())/DAY)-Math.floor(Date.UTC(y,m-1,d)/DAY))/len);
+    s=new Date(y,m-1,d+n*len);e=new Date(y,m-1,d+(n+1)*len)}
+  else if(t==='semimonthly'){const y=r.getFullYear(),m=r.getMonth();if(r.getDate()<=15){s=new Date(y,m,1);e=new Date(y,m,16)}else{s=new Date(y,m,16);e=new Date(y,m+1,1)}}
+  else{s=new Date(r.getFullYear(),r.getMonth(),1);e=new Date(r.getFullYear(),r.getMonth()+1,1)}
+  return {s:s.getTime(),e:e.getTime()};
+}
+function shifts(list){const l=[...list].sort((a,b)=>a.ts-b.ts),out=[];let open=null;for(const p of l){if(p.type==='in'){if(open==null)open=p.ts}else if(open!=null){out.push({a:open,b:p.ts});open=null}}if(open!=null)out.push({a:open,b:null});return out}
+function hoursIn(id,p){let ms=0;for(const x of shifts(punches.filter(q=>q.staffId===id))){const a=Math.max(x.a,p.s),b=Math.min(x.b==null?Date.now():x.b,p.e);if(b>a)ms+=b-a}return ms/36e5}
+const lastOf=(list,id)=>list.filter(p=>p.staffId===id).sort((a,b)=>b.ts-a.ts)[0];
+const docs=s=>s.docs.map(d=>({id:d.id,...d.data()}));
+
+async function loadBase(){
+  staff=docs(await getDocs(collection(db,'staff'))).sort((a,b)=>(a.name||'').localeCompare(b.name||''));
+  const c=await getDoc(doc(db,'config','pay'));if(c.exists())cfg={...cfg,...c.data()};
+  const s=await getDoc(doc(db,'config','site'));site=s.exists()?s.data():null;
+  if(isAdmin){const e=await getDoc(doc(db,'config','exports'));exps=e.exists()&&Array.isArray(e.data().list)?e.data().list:[];
+    rates={};(await getDocs(collection(db,'rates'))).forEach(d=>rates[d.id]=d.data().rate||0)}
+}
+async function loadRecent(){recent=(await getDocs(query(collection(db,'punches'),where('ts','>=',Date.now()-36*36e5)))).docs.map(d=>d.data())}
+async function loadHours(){const p=period(ref);punches=docs(await getDocs(query(collection(db,'punches'),where('ts','>=',p.s-2*DAY),where('ts','<',p.e+2*DAY))))}
+async function act(fn,msg){try{await fn();await loadBase();if(isAdmin)await loadHours();flash(msg||'Saved.')}catch(e){flash('Failed: '+(e.code||e.message))}}
+function flash(m){toast=m;render(true);setTimeout(()=>{if(toast===m){toast='';render()}},4500)}
+
+/* ---- location ---- */
+function dist(a,b,c,d){const R=6371000,r=x=>x*Math.PI/180,dl=r(c-a),dn=r(d-b),q=Math.sin(dl/2)**2+Math.cos(r(a))*Math.cos(r(c))*Math.sin(dn/2)**2;return 2*R*Math.asin(Math.sqrt(q))}
+const getPos=()=>new Promise((res,rej)=>navigator.geolocation?navigator.geolocation.getCurrentPosition(res,rej,{enableHighAccuracy:true,timeout:12000,maximumAge:0}):rej({code:0}));
+
+/* ---- punching ---- */
+async function punch(s){
+  if(busy)return;
+  if(!tap){flash('Tap the NFC tag at the property to punch.');return}
+  if(!site){flash('The property location has not been set up yet. Ask a manager.');return}
+  busy=true;render(true);
+  try{
+    const pos=await getPos().catch(e=>{throw new Error(e&&e.code===1?'Location access is blocked. Allow location for this site and try again.':'Could not get your location. Try again.')});
+    await loadRecent();const last=lastOf(recent,s.id);
+    if(last&&Date.now()-last.ts<20000)throw new Error('You already punched a moment ago.');
+    const acc=pos.coords.accuracy,dm=dist(site.lat,site.lng,pos.coords.latitude,pos.coords.longitude);
+    if(acc>150)throw new Error('Your location is too imprecise right now (±'+Math.round(acc)+' m). Wait a moment and try again.');
+    if(dm>site.radius)throw new Error('You are about '+Math.round(dm)+' m from the property. You can only punch on site.');
+    const type=last&&last.type==='in'?'out':'in',ts=Date.now(),rec={staffId:s.id,type,ts,loc:{d:Math.round(dm),acc:Math.round(acc)}};
+    try{await setDoc(doc(db,'punches',ts+'-'+s.id),rec)}catch(e){throw new Error('Could not save. Check your connection and your phone’s date and time.')}
+    recent.push(rec);busy=false;flash('Punched '+type.toUpperCase()+' at '+new Date(ts).toLocaleTimeString([], {hour:'numeric',minute:'2-digit'})+'. Thanks, '+s.name+'!');
+  }catch(e){busy=false;flash(e.message)}
+}
+
+/* ---- export & clear ---- */
+function download(name,text){const a=h('a',{href:URL.createObjectURL(new Blob([text],{type:'text/csv'})),download:name});document.body.append(a);a.click();a.remove()}
+const q=v=>'"'+String(v).replace(/"/g,'""')+'"';
+function exportSummary(p,rows){download('hours-'+iso(p.s)+'.csv',['Name,Period start,Period end,Hours,Decimal hours,Hourly rate,Gross'].concat(rows.map(r=>[q(r.x.name),iso(p.s),iso(p.e-1),fmtH(r.hr),r.hr.toFixed(2),r.rate||'',r.pay==null?'':r.pay.toFixed(2)].join(','))).join('\n'))}
+async function exportAll(p){
+  const nm=id=>(staff.find(x=>x.id===id)||{name:'(removed)'}).name;
+  const ps=punches.filter(x=>x.ts>=p.s&&x.ts<p.e).sort((a,b)=>a.staffId===b.staffId?a.ts-b.ts:nm(a.staffId).localeCompare(nm(b.staffId)));
+  if(!ps.length){flash('No punches in this cycle to export.');return}
+  download('punches-'+iso(p.s)+'.csv',['Name,Type,Date,Time,Manual entry,Metres from property'].concat(ps.map(x=>[q(nm(x.staffId)),x.type.toUpperCase(),iso(x.ts),new Date(x.ts).toLocaleTimeString('en-GB'),x.manual?'yes':'',x.loc?x.loc.d:''].join(','))).join('\n'));
+  const list=exps.filter(x=>!(x.s===p.s&&x.e===p.e)).concat([{s:p.s,e:p.e,at:Date.now()}]);
+  await act(()=>setDoc(doc(db,'config','exports'),{list}),'Exported. Open the file to check it. These punches will be cleared automatically 60 days from now.');
+}
+async function purge(){
+  let n=0,list=[...exps],changed=false;
+  for(const e of exps){
+    if(e.cleared||Date.now()<e.at+KEEP)continue;
+    const all=docs(await getDocs(query(collection(db,'punches'),where('ts','>=',e.s),where('ts','<',e.e+3*DAY))));
+    const del=all.filter(x=>x.ts<e.e&&!(x.type==='in'&&!all.some(y=>y.staffId===x.staffId&&y.ts>x.ts&&y.ts<e.e)));
+    for(let i=0;i<del.length;i+=400){const b=writeBatch(db);del.slice(i,i+400).forEach(x=>b.delete(doc(db,'punches',x.id)));await b.commit()}
+    n+=del.length;list=list.map(x=>x===e?{...e,cleared:true}:x);changed=true;
+  }
+  if(changed){await setDoc(doc(db,'config','exports'),{list});exps=list}
+  if(n)toast='Cleared '+n+' punches from cycles exported more than 60 days ago.';
+}
+
+/* ---- views ---- */
+function staffUI(){
+  const c=h('div');
+  if(!staff.length)return h('div',{class:'card'},h('h2',{},'No staff yet'),h('p',{class:'muted'},'Ask a manager to add you.'));
+  const s=staff.find(x=>x.id===me);
+  if(!s)return h('div',{class:'card'},h('h1',{},'Who are you?'),h('p',{class:'muted'},'Pick your name once. This phone will remember it.'),
+    staff.map(x=>h('button',{class:'name',onclick:()=>{me=x.id;ls.set('tc_me',me);render(true)}},x.name)));
+  const last=lastOf(recent,s.id),on=last&&last.type==='in';
+  c.append(h('div',{class:'card'},h('h1',{},'Hi, '+s.name),
+    on?h('span',{class:'pill on'},'On the clock since '+fmtT(last.ts)):h('span',{class:'pill'},'Off the clock'),
+    tap?h('button',{class:'big'+(on?' out':''),disabled:busy,onclick:()=>punch(s)},busy?'Checking location…':(on?'PUNCH OUT':'PUNCH IN')):h('div',{class:'toast',style:'margin-top:12px'},'To punch in or out, tap the NFC tag at the property with this phone.'),
+    h('p',{},h('button',{onclick:()=>{me=null;ls.set('tc_me',null);render(true)}},'Not you?'))));
+  return c;
+}
+
+function loginUI(){
+  const em=h('input',{type:'email',placeholder:'Manager email',autocomplete:'username'}),pw=h('input',{type:'password',placeholder:'Password',autocomplete:'current-password'});
+  return h('div',{class:'card'},h('h1',{},'Manager sign-in'),
+    user&&!user.isAnonymous&&!isAdmin?h('p',{class:'muted'},'Signed in, but this account is not set as a manager. Add this ID to the rules: '+user.uid):null,
+    h('div',{class:'row'},em),h('div',{class:'row'},pw),
+    h('button',{class:'p',onclick:async()=>{try{await signInWithEmailAndPassword(auth,em.value.trim(),pw.value)}catch(e){flash('Sign-in failed.')}}},'Sign in'));
+}
+
+function exportNote(p){const x=exps.find(y=>y.s===p.s&&y.e===p.e);
+  return h('div',{class:'muted',style:'flex-basis:100%'},x?(x.cleared?'Exported '+fmtD(x.at)+'. Punches for this cycle have been cleared.':'Exported '+fmtD(x.at)+'. Punches will be cleared automatically after '+fmtD(x.at+KEEP)+'.'):'Not exported yet. Punches are only cleared after you export the cycle and 60 days pass.')}
+
+function hoursView(){
+  const p=period(ref),c=h('div'),nav=async d=>{ref=d;await loadHours();render(true)};
+  c.append(h('div',{class:'card'},h('div',{class:'row'},
+    h('button',{onclick:()=>nav(new Date(p.s-1))},'‹ Prev'),h('b',{},fmtD(p.s)+' – '+fmtD(p.e-1)),h('button',{onclick:()=>nav(new Date(p.e))},'Next ›'),h('button',{onclick:()=>nav(new Date())},'Current'))));
+  if(!staff.length)return c.append(h('p',{class:'muted'},'No staff yet. Add them in Setup.')),c;
+  let th=0,tp=0;const rows=staff.map(x=>{const hr=hoursIn(x.id,p),rate=rates[x.id]||0,pay=rate>0?hr*rate:null;th+=hr;if(pay)tp+=pay;return {x,hr,rate,pay}});
+  c.append(h('div',{class:'card scroll'},h('table',{},h('thead',{},h('tr',{},h('th',{},'Name'),h('th',{class:'r'},'Hours'),h('th',{class:'r'},'Decimal'),h('th',{class:'r'},'Gross'))),
+    h('tbody',{},rows.map(r=>{const l=lastOf(punches,r.x.id);return h('tr',{},h('td',{},r.x.name,l&&l.type==='in'?h('span',{class:'pill on',style:'margin-left:6px'},'on clock'):null),h('td',{class:'r'},fmtH(r.hr)),h('td',{class:'r'},r.hr.toFixed(2)),h('td',{class:'r'},r.pay==null?'—':money(r.pay)))}),
+      h('tr',{},h('td',{},h('b',{},'Total')),h('td',{class:'r'},h('b',{},fmtH(th))),h('td',{class:'r'},h('b',{},th.toFixed(2))),h('td',{class:'r'},h('b',{},tp?money(tp):'—')))))));
+  c.append(h('div',{class:'row'},h('button',{onclick:()=>exportSummary(p,rows)},'Export summary CSV'),h('button',{class:'p',onclick:()=>exportAll(p)},'Export all punches CSV'),exportNote(p)));
+  staff.forEach(x=>{const ps=punches.filter(y=>y.staffId===x.id&&y.ts>=p.s&&y.ts<p.e).sort((a,b)=>a.ts-b.ts);
+    c.append(h('div',{class:'card'},h('details',{},h('summary',{},x.name+' · '+ps.length+' punches'),
+      ps.length?ps.map(y=>h('div',{class:'row'},h('span',{class:'pill'+(y.type==='in'?' on':'')},y.type.toUpperCase()),h('span',{},fmtT(y.ts)),
+        h('button',{class:'d',onclick:()=>{if(delId===y.id){delId=null;act(()=>deleteDoc(doc(db,'punches',y.id)),'Punch deleted.')}else{delId=y.id;render(true)}}},delId===y.id?'Tap again to delete':'Delete'))):h('div',{class:'muted'},'No punches this cycle.'))))});
+  return c;
+}
+
+function setupView(){
+  const c=h('div'),nm=h('input',{placeholder:'Name'}),rt=h('input',{placeholder:'Hourly rate (optional)',type:'number',step:'0.01',min:'0',inputmode:'decimal'});
+  c.append(h('div',{class:'card'},h('h2',{},'Staff'),
+    staff.map(x=>h('div',{class:'row'},h('span',{},x.name+(rates[x.id]>0?' · '+money(rates[x.id])+'/hr':'')),
+      h('button',{class:'d',onclick:()=>{if(delId===x.id){delId=null;act(async()=>{await deleteDoc(doc(db,'staff',x.id));await deleteDoc(doc(db,'rates',x.id))},'Removed.')}else{delId=x.id;render(true)}}},delId===x.id?'Tap again to remove':'Remove'))),
+    h('div',{class:'row'},nm,rt,h('button',{class:'p',onclick:()=>{if(!nm.value.trim())return;const id='s'+Date.now().toString(36)+Math.random().toString(36).slice(2,5),r=parseFloat(rt.value);
+      act(async()=>{await setDoc(doc(db,'staff',id),{name:nm.value.trim()});if(r>0)await setDoc(doc(db,'rates',id),{rate:r})},'Staff added.')}},'Add'))));
+  const ty=h('select',{},[['weekly','Weekly'],['biweekly','Every two weeks'],['semimonthly','Twice a month (1st & 16th)'],['monthly','Monthly']].map(([v,l])=>h('option',{value:v,selected:cfg.type===v},l))),an=h('input',{type:'date',value:cfg.anchor||'2024-01-01'});
+  c.append(h('div',{class:'card'},h('h2',{},'Pay cycle'),h('div',{class:'row'},ty),h('div',{class:'row'},h('label',{class:'muted'},'A day a cycle starts on (weekly/biweekly): '),an),
+    h('button',{class:'p',onclick:()=>act(()=>setDoc(doc(db,'config','pay'),{type:ty.value,anchor:an.value||'2024-01-01'}),'Pay cycle saved.')},'Save')));
+  const rd=h('input',{type:'number',min:'20',step:'10',value:site?site.radius:100,inputmode:'numeric'}),rad=()=>Math.max(20,parseInt(rd.value)||100);
+  c.append(h('div',{class:'card'},h('h2',{},'Geofence'),
+    h('p',{class:'muted'},site?'Property location is set ('+site.lat.toFixed(5)+', '+site.lng.toFixed(5)+').':'Not set yet. Staff can’t punch until you set it. Stand at the property, then press the button.'),
+    h('div',{class:'row'},h('label',{class:'muted'},'Allowed radius (metres): '),rd),
+    h('button',{class:'p',onclick:async()=>{try{const p=await getPos();await act(()=>setDoc(doc(db,'config','site'),{lat:p.coords.latitude,lng:p.coords.longitude,radius:rad()}),'Location saved (±'+Math.round(p.coords.accuracy)+' m).')}catch(e){flash('Could not read your location. Allow location access.')}}},site?'Update to my current location':'Set to my current location'),
+    site?h('button',{style:'margin-left:8px',onclick:()=>act(()=>setDoc(doc(db,'config','site'),{...site,radius:rad()}),'Radius saved.')},'Save radius only'):null));
+  const ms=h('select',{},staff.map(x=>h('option',{value:x.id},x.name))),mt=h('select',{},h('option',{value:'in'},'Punch IN'),h('option',{value:'out'},'Punch OUT')),md=h('input',{type:'datetime-local'});
+  c.append(h('div',{class:'card'},h('h2',{},'Add a missed punch'),h('div',{class:'row'},ms,mt,md),
+    h('button',{class:'p',onclick:()=>{const ts=new Date(md.value).getTime();if(!ms.value||isNaN(ts)){flash('Choose a person and a date/time.');return}
+      act(()=>setDoc(doc(db,'punches',ts+'-'+ms.value+'-m'),{staffId:ms.value,type:mt.value,ts,manual:true}),'Punch added.')}},'Add punch')));
+  c.append(h('div',{class:'card'},h('h2',{},'NFC sticker link'),h('p',{class:'muted'},'Write this to the sticker as a URL: '+location.origin+location.pathname+'#tap')));
+  return c;
+}
+
+function adminUI(){
+  if(!user||user.isAnonymous||!isAdmin)return loginUI();
+  const t=[['hours','Hours'],['setup','Setup']];
+  return h('div',{},h('nav',{},t.map(([k,l])=>h('button',{class:tab===k?'on':'',onclick:()=>{tab=k;render(true)}},l)),h('button',{onclick:()=>signOut(auth)},'Sign out')),tab==='setup'?setupView():hoursView());
+}
+
+function render(force){
+  const a=document.activeElement;if(!force&&a&&/INPUT|SELECT/.test(a.tagName))return;
+  $app.replaceChildren();
+  if(err){$app.append(h('div',{class:'card'},h('h2',{},'Setup problem'),h('p',{class:'muted'},err)));return}
+  if(loading){$app.append(h('div',{class:'card'},h('p',{class:'muted'},'Loading…')));return}
+  if(toast)$app.append(h('div',{class:'toast'},toast));
+  $app.append(admin?adminUI():staffUI());
+}
+
+function route(){
+  const k=location.hash.slice(1);tap=k==='tap';admin=k==='admin';delId=null;
+  if(!auth.currentUser&&!admin&&!loading)signInAnonymously(auth).catch(()=>{});
+  render(true);
+}
+addEventListener('hashchange',route);
+
+onAuthStateChanged(auth,async u=>{
+  user=u;isAdmin=false;
+  if(!u){if(!admin){try{await signInAnonymously(auth)}catch(e){err='Anonymous sign-in is not enabled in Firebase (Authentication → Sign-in method).'}}loading=false;render(true);return}
+  if(!u.isAnonymous){try{await getDoc(doc(db,'admincheck','x'));isAdmin=true}catch(e){}}
+  try{await loadBase();if(isAdmin){await purge();await loadHours()}else await loadRecent()}
+  catch(e){err='Could not load data ('+(e.code||e.message)+'). Check the Firestore database and rules were created.'}
+  loading=false;route();
+});
+setTimeout(()=>{if(loading){err='Taking too long to connect. Check the Firebase config at the top of index.html.';render(true)}},15000);
+route();
+</script>
+</body>
+</html>
